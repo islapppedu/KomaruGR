@@ -48,6 +48,7 @@ table{width:100%;border-collapse:collapse;margin:8px 0;text-align:center}td,th{p
 .badge{display:inline-flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 5px #0007;font-weight:900;line-height:1}
 .sq .badge{width:5.400cqw;height:5.400cqw;min-width:0;top:-.8cqw;right:-.8cqw;z-index:6;border-width:.4cqw;line-height:1}
 .badge svg,.sq .badge svg{width:68%;height:68%}
+.badge img{width:100%;height:100%;object-fit:cover;border-radius:50%;vertical-align:middle}
 h1{font-size:20px}main{align-items:start}
 #info{min-height:0;height:6.6em;overflow:auto;margin:0 0 8px;padding:8px 10px;background:var(--bg);border-left:5px solid var(--line);border-radius:6px}
 #info .badge{float:left;margin-right:8px}
@@ -74,13 +75,13 @@ button,select{padding:8px 13px;transition:transform .1s,background .15s}button:a
 <div id="top">Black</div>
 <div class="wrap"><div id="bar"><div id="fill"></div><span id="eval">0.00</span></div><div id="board" class="cg-wrap"></div></div>
 <div id="bottom">White</div>
-<button id="first" aria-label="First move">⏮</button> <button id="prev">Back</button> <button id="next">Next</button> <button id="last" aria-label="Last move">⏭</button> <button id="play">Play</button> <button id="miss">Next mistake</button> <button id="flip">Flip board</button> <button id="mute" aria-pressed="false">Sound on</button>
+<button id="first" aria-label="First move">⏮</button> <button id="prev">Back</button> <button id="next">Next</button> <button id="last" aria-label="Last move">⏭</button> <button id="play">Play</button> <button id="miss">Next mistake</button> <button id="flip">Flip board</button> <button id="motion" aria-pressed="true">Animations on</button> <button id="mute" aria-pressed="false">Sound on</button>
 <p id="info" aria-live="polite">Gold marks the move played. A green arrow shows the better move after an inaccuracy, mistake or blunder.</p>
 </section>
 <section>
 <h1>Game review</h1>
 <textarea id="pgn" aria-label="PGN" placeholder="Paste your PGN here, e.g. 1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#"></textarea>
-<p><select id="depth" aria-label="Analysis strength"><option value="8">Fast</option><option value="11" selected>Normal</option><option value="15">Deep (slow)</option></select> <button id="go">Analyze game</button></p>
+<p><select id="depth" aria-label="Analysis strength"><option value="8" selected>Fast</option><option value="11">Normal</option><option value="15">Deep (slow)</option></select> <button id="go">Analyze game</button></p>
 <p><label>Or open a .pgn file <input type="file" id="file" accept=".pgn,.txt"></label></p>
 <p id="status" role="status"></p>
 <progress id="prog" hidden></progress>
@@ -144,25 +145,42 @@ function evaluate(fen,depth){
   });
 }
 const win=cp=>100/(1+Math.exp(-0.00368208*Math.max(-10000,Math.min(10000,cp))));
+const rating=color=>+((($('pgn').value.match(new RegExp(`\\[${color==='w'?'White':'Black'}Elo "(\\d+)"\\]`))||[])[1])||0);
+const ideaCache=new Map();
+function cachedIdeas(fen,mv){
+  const key=fen+'|'+mv;
+  if(!ideaCache.has(key))ideaCache.set(key,ideas(fen,mv));
+  return ideaCache.get(key);
+}
 
 function grade(k){
   const m=moves[k],a=res[k],b=res[k+1],s=m.color==='w'?1:-1;
-  const before=win(s*a.cp),after=win(s*b.cp);
-  const drop=Math.max(0,before-after);
+  const before=win(s*a.cp)/100,after=win(s*b.cp)/100;
+  const loss=Math.max(0,before-after),drop=loss*100;
   const best=a.best===m.from+m.to+(m.promotion||'');
-  const motifs=best?ideas(fens[k],m.san):[];
-  let label=drop<2?'Excellent':drop<5?'Good':drop<10?'Inaccuracy ?!':drop<20?'Mistake ?':'Blunder ??';
-  if(best)label='Best';
-  if(!best&&drop>=5&&before>=70&&after>=50)label='Miss';
-  if(best&&motifs.some(x=>/attacks two pieces|checkmate|pins the/.test(x)))label='Great';
-  if(isBookMove(k)&&drop<2)label='Book';
-  if(drop<2&&after>=45&&sacrifice(k))label='Brilliant';
+  let label=best?'Best':loss<0.02?'Excellent':loss<0.05?'Good':loss<0.10?'Inaccuracy ?!':loss<0.20?'Mistake ?':'Blunder ??';
+  const expectedWin=rating(m.color)>=2200?0.90:rating(m.color)>=1600?0.80:0.70;
+  if(!best&&before>=expectedWin&&after<=0.55)label='Miss';
+  const tactic=/attacks two pieces|threatens to win|threatens checkmate|pins the/;
+  if(!best&&['Good','Inaccuracy ?!'].includes(label)){
+    const playedIdeas=cachedIdeas(fens[k],m.san);
+    const tricky=playedIdeas.some(x=>rating(m.color)>=2000?/attacks two pieces|threatens checkmate/.test(x):tactic.test(x));
+    const recapture=m.captured&&k>0&&moves[k-1].to===m.to;
+    if(tricky&&!recapture&&!sacrifice(k)){
+      const bestIdeas=cachedIdeas(fens[k],san(fens[k],a.best||''));
+      if(!bestIdeas.some(x=>tactic.test(x)))label='Tricky';
+    }
+  }
+  if(best&&cachedIdeas(fens[k],m.san).some(x=>tactic.test(x)))label='Great Move';
+  if(isBookMove(k)&&loss<0.02)label='Book';
+  if(loss<0.02&&after>=0.45&&before<(rating(m.color)>=2000?0.90:0.97)&&sacrifice(k))label='Brilliant';
   const acc=best?100:Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*drop)-3.1669));
-  return{label,acc};
+  return{label,acc,drop,loss};
 }
 const icon=d=>`<svg viewBox="0 0 24 24" width="68%" height="68%" fill="#fff"><path d="${d}"/></svg>`;
-const BADGE={Brilliant:['!!','#16a39a'],Great:['★','#8065b5'],Best:[icon('M12 2l3 6.6 7 .8-5.200 4.900 1.400 7.100L12 17.800l-6.200 3.600 1.400-7.100L2 9.400l7-.8z'),'#6c9a2f'],Excellent:[icon('M2 10h4v11H2zM8 21V10l5-8q3 0 2 4l-1 3h6q3 1 2 4l-2 6q-1 2-3 2z'),'#7fa650'],Good:[icon('M3 12.500l3-3 4 4 8-8 3 3-11 11z'),'#66806a'],Book:['B','#557b98'],'Inaccuracy ?!':['?!','#c4920e'],Miss:['!?','#5576b8'],'Mistake ?':['?','#e07a28'],'Blunder ??':['??','#c9302c']};
+const BADGE={Best:[icon('M12 2l3 6.6 7 .8-5.200 4.900 1.400 7.100L12 17.800l-6.200 3.600 1.400-7.100L2 9.400l7-.8z'),'#6c9a2f'],Excellent:[icon('M2 10h4v11H2zM8 21V10l5-8q3 0 2 4l-1 3h6q3 1 2 4l-2 6q-1 2-3 2z'),'#7fa650'],Good:[icon('M3 12.500l3-3 4 4 8-8 3 3-11 11z'),'#66806a'],'Inaccuracy ?!':['?!','#c4920e'],'Mistake ?':['?','#e07a28'],'Blunder ??':['??','#c9302c'],'Great Move':['!','#7297b8'],Brilliant:['‼','#16a39a'],Tricky:['!?','#8065b5'],Miss:['×','#f05b55'],Book:['<img src="book.png" alt="">','#9f8668']};
 const VAL={p:1,n:3,b:3,r:5,q:9,k:99};
+const tradeCache=new Map();
 const BOOK_LINES=[
   'e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7',
   'e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d4 exd4',
@@ -181,11 +199,13 @@ function isBookMove(k){
 }
 // What the side to move can win by trading on one square
 function trade(c,sq){
+  const key=c.fen().split(' ').slice(0,4).join(' ')+'|'+sq;
+  if(tradeCache.has(key))return tradeCache.get(key);
   const caps=c.moves({verbose:true}).filter(m=>m.to===sq&&m.captured).sort((x,y)=>VAL[x.piece]-VAL[y.piece]);
-  if(!caps.length)return 0;
+  if(!caps.length){tradeCache.set(key,0);return 0}
   c.move(caps[0]);
   const gain=Math.max(0,VAL[caps[0].captured]-trade(c,sq));
-  c.undo();return gain;
+  c.undo();tradeCache.set(key,gain);return gain;
 }
 const sacCache=new WeakMap();
 function sacrifice(k){
@@ -284,7 +304,8 @@ function explain(k){
   const played=ideas(fens[k],m.san),best=a.best?san(fens[k],a.best):'';
   const bestIdeas=best?ideas(fens[k],best):[];
   const detail=played.length?`It ${played.join('; ')}.`:`It develops the ${NAME[m.piece]} to ${m.to}.`;
-  const bestDetail=bestIdeas.length?` It would ${bestIdeas.join('; ')}.`:'';
+  const bestDetail=bestIdeas.length?` It ${bestIdeas.join('; ')}.`:'';
+  const bestAlternative=best?` The engine prefers ${best}${bestIdeas.length?`, which ${bestIdeas.join('; ')}`:''}.`:'';
   const {drop}=grade(k);
   const moverEval=s*b.cp;
   const position=moverEval>=300?'a winning advantage':moverEval>=100?'a clear edge':moverEval>=35?'a small edge':moverEval<=-300?'a difficult position':moverEval<=-100?'a slight disadvantage':'an approximately level position';
@@ -295,13 +316,14 @@ function explain(k){
     if(s*a.cp===10000&&s*b.cp!==10000)return `Bad because ${me} had a forced checkmate and missed it. ${best} starts it.`;
     const bad=playLine(fens[k+1],b.pv,m.color);
     if(bad.net+(VAL[m.captured]||0)<0&&bad.lost.length)return `${me} gives up the ${bad.lost[0]}. ${them} can start with ${reply}: ${bad.text}. Best was ${best}.${bestDetail}`;
-    if(l==='Miss')return `${me} misses a chance to turn a strong position into a win. The move gives up about ${drop.toFixed(1)} percentage points of winning chances. Best was ${best}.${bestDetail}`;
+    if(l==='Miss')return `${me} misses a chance to capitalize on ${them}'s mistake: the best line was winning, but this move leaves the position roughly equal or worse. Best was ${best}.${bestDetail}`;
     const good=playLine(fens[k],a.pv,m.color);
     if(good.net>0&&good.lost.length===0||good.net>=2)return `${me} misses free material. ${best} wins it with ${good.text}.${bestDetail}`;
-    return `${me}'s move gives up about ${drop.toFixed(1)} percentage points of winning chances, leaving ${them} with ${position}. Best was ${best}.${bestDetail}${reply?` The engine expects ${reply}${why?`, which ${why}`:''}.`:''}`;
+    return `${me}'s move gives up about ${drop.toFixed(1)} percentage points of winning chances, leaving ${me} with ${position}. Best was ${best}.${bestDetail}${reply?` The engine expects ${reply}${why?`, which ${why}`:''}.`:''}`;
   }
-  if(l==='Brilliant')return `Brilliant sacrifice: the move gives material for a strong continuation. ${detail}${bestDetail}`;
-  if(l==='Great')return `Great find. This best move creates a concrete tactic. ${detail}${bestDetail}`;
+  if(l==='Brilliant')return `Brilliant sacrifice: the move gives material for a strong continuation. ${detail}`;
+  if(l==='Great Move')return `Great move: a critical best move that creates a concrete tactical problem. ${detail}`;
+  if(l==='Tricky')return `Tricky move: it creates a threat that is easy to miss and puts the opponent under pressure. ${detail}${bestAlternative}`;
   if(l==='Book')return `Book move: this follows a recognized opening line. ${detail}`;
   if(l==='Best')return `Best move; it keeps ${position}. ${detail}`;
   if(l==='Excellent')return `Near-best, keeping ${position}. ${detail}`;
@@ -342,10 +364,21 @@ function list(){
   moves.forEach((m,k)=>{
     const b=document.createElement('button');
     const head=`${Math.floor(k/2)+1}${k%2?'…':'.'} ${m.san}`;
-    b.innerHTML=res[k+1]?`${badge(grade(k).label)}<span><strong>${head} ${grade(k).label}</strong><small>${comment(k)}</small></span>`:head;
-    b.onclick=()=>{i=k+1;draw()};
+    b.textContent=head;
+    b.onclick=()=>{
+      showPosition(k+1);
+      const small=b.querySelector('small');
+      if(small&&res[k+1])small.textContent=comment(k);
+    };
     $('moves').append(b);
   });
+}
+function updateMove(k){
+  const b=$('moves').children[k],m=moves[k];
+  if(!b||!m||!res[k+1])return;
+  const head=`${Math.floor(k/2)+1}${k%2?'…':'.'} ${m.san}`,g=grade(k);
+  b.innerHTML=`${badge(g.label)}<span><strong>${head} ${g.label}</strong><small></small></span>`;
+  if(k===i-1)b.querySelector('small').textContent=comment(k);
 }
 $('go').onclick=async()=>{
   if(busy)return;
@@ -361,6 +394,8 @@ $('go').onclick=async()=>{
     $('status').textContent=bad?`Couldn’t read “${bad.slice(0,30)}” after ${game.history().length} half-moves. Paste the PGN text, not a game link.`:'No moves found. Paste the PGN text into the box.';return;
   }
   busy=true;$('go').disabled=true;
+  ideaCache.clear();
+  tradeCache.clear();
   moves=game.history({verbose:true});
   const c=new Chess(fen);
   fens=[c.fen()];moves.forEach(m=>{c.move(m.san);fens.push(c.fen())});
@@ -368,17 +403,61 @@ $('go').onclick=async()=>{
   try{
     $('status').textContent='Loading Stockfish…';
     engine=engine||await startEngine();
+  }catch(e){
+    busy=false;$('go').disabled=false;$('prog').hidden=true;
+    $('status').textContent=`Stockfish could not load. Details: ${e.message}`;
+    return;
+  }
+  try{
     for(let k=0;k<fens.length;k++){
       $('status').textContent=`${engineName}: analyzing position ${k+1} of ${fens.length}`;
       res[k]=await evaluate(fens[k],+$('depth').value);
-      list();draw();
+      $('prog').value=k+1;
+      if(k>0)updateMove(k-1);
+      if(i===k)draw();
     }
     const avg=col=>{const a=moves.map((m,k)=>m.color===col?grade(k).acc:null).filter(v=>v!==null);return a.length?(a.reduce((x,y)=>x+y)/a.length).toFixed(1)+'%':'n/a'};
     $('status').textContent=`Accuracy: White ${avg('w')}, Black ${avg('b')}. Engine: ${engineName}${why.length?'. Failed first: '+why.join('; '):''}`;
-  }catch(e){$('prog').hidden=true;$('status').textContent=`Stockfish could not load. Details: ${e.message}`}
+  }catch(e){
+    $('status').textContent=`Analysis stopped at position ${res.length+1}. Details: ${e.message}`;
+  }
   busy=false;$('go').disabled=false;
+  draw();
 };
-const step=d=>{i=Math.max(0,Math.min(moves.length,i+d));draw()};
+function boardCell(q){
+  const n=(8-q[1])*8+q.charCodeAt(0)-97;
+  return $('board').children[flip?63-n:n];
+}
+let motion=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+function showPosition(target){
+  const next=Math.max(0,Math.min(moves.length,target)),delta=next-i;
+  const move=Math.abs(delta)===1?moves[delta>0?i:i-1]:null;
+  let pairs=[];
+  if(move){
+    pairs=[[move.from,move.to]];
+    const rank=move.from[1];
+    if(move.flags.includes('k'))pairs.push(['h'+rank,'f'+rank]);
+    if(move.flags.includes('q'))pairs.push(['a'+rank,'d'+rank]);
+    if(delta<0)pairs=pairs.map(([from,to])=>[to,from]);
+    pairs=pairs.map(([from,to])=>({to,start:boardCell(from).getBoundingClientRect()}));
+  }
+  i=next;draw();
+  if(!pairs.length||!motion)return;
+  requestAnimationFrame(()=>{
+    for(const {to,start} of pairs){
+      const img=boardCell(to).querySelector('img');
+      if(!img||typeof img.animate!=='function')continue;
+      const end=boardCell(to).getBoundingClientRect();
+      img.style.position='relative';img.style.zIndex=3;
+      const animation=img.animate(
+        [{transform:`translate(${start.left-end.left}px,${start.top-end.top}px)`},{transform:'translate(0,0)'}],
+        {duration:260,easing:'ease-out'}
+      );
+      animation.onfinish=()=>{img.style.position='';img.style.zIndex=''};
+    }
+  });
+}
+const step=d=>showPosition(i+d);
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
 $('flip').onclick=()=>{flip=!flip;draw()};
 $('graph').onclick=e=>{const r=$('graph').getBoundingClientRect();i=Math.round((e.clientX-r.left)/r.width*moves.length);draw()};
@@ -441,30 +520,6 @@ addEventListener('keydown',e=>{
 try{$('pgn').value=localStorage.getItem('pgn')||''}catch(e){}
 readNames();draw();
 
-let shown=0,shownFlip=false;
-const still=draw;
-draw=function(){
-  still();
-  const d=i-shown,turned=flip!==shownFlip;
-  shown=i;shownFlip=flip;
-  if(turned||Math.abs(d)!==1||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-  const m=moves[d>0?i-1:i];
-  if(!m)return;
-  const cell=q=>{const n=(8-q[1])*8+q.charCodeAt(0)-97;return $('board').children[flip?63-n:n]};
-  const slide=(from,to)=>{
-    const img=cell(to).querySelector('img');
-    if(!img)return;
-    const a=cell(from).getBoundingClientRect(),b=cell(to).getBoundingClientRect();
-    img.style.position='relative';img.style.zIndex=3;
-    img.animate([{transform:`translate(${a.left-b.left}px,${a.top-b.top}px)`},{transform:'none'}],{duration:220,easing:'ease-out'});
-  };
-  const go=(x,y)=>d>0?slide(x,y):slide(y,x);
-  go(m.from,m.to);
-  const rank=m.from[1];
-  if(m.flags.includes('k'))go('h'+rank,'f'+rank);
-  if(m.flags.includes('q'))go('a'+rank,'d'+rank);
-};
-
 const info=$('info'),setup=document.createElement('details'),panel=$('pgn').parentElement;
 setup.open=true;setup.innerHTML='<summary>Load a game</summary>';
 setup.append($('pgn'),$('go').parentElement,$('file').closest('p'));
@@ -518,6 +573,9 @@ function click(low){
   }catch(e){}
 }
 $('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Sound off':'Sound on';$('mute').setAttribute('aria-pressed',muted)};
+$('motion').textContent=motion?'Animations on':'Animations off';
+$('motion').setAttribute('aria-pressed',motion);
+$('motion').onclick=()=>{motion=!motion;$('motion').textContent=motion?'Animations on':'Animations off';$('motion').setAttribute('aria-pressed',motion)};
 const quiet=draw;
 draw=function(){
   quiet();
