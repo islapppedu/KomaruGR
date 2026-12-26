@@ -69,6 +69,44 @@ button,select{padding:8px 13px;transition:transform .1s,background .15s}button:a
 #eval{position:absolute;left:0;right:0;bottom:2px;text-align:center;font:700 10px system-ui;color:#222;mix-blend-mode:normal;background:#fffc}
 #cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}#cards div{padding:10px;border:1px solid var(--line);border-radius:10px;text-align:center}
 #cards b{display:block;font-size:28px}
+:root{--bg:#e9ebe4;--fg:#18222d;--card:#fff;--line:#d3d6cc;--acc:#4f7d2c}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1f201d;--card:#2b2c28;--line:#43453e;--acc:#8fbf5a}}
+body{font-family:"Segoe UI",system-ui,sans-serif}
+main{width:min(100%,1440px);padding:clamp(10px,2.5vw,24px);gap:clamp(12px,2vw,20px)}
+section{border-radius:16px;padding:clamp(12px,2vw,20px)}
+button,select{min-height:42px}
+textarea{min-height:96px;resize:vertical}
+.wrap{align-items:stretch;justify-content:center}
+#bar{flex:none;min-height:0}
+#board.cg-wrap{max-width:100%;flex:0 1 auto}
+#info{overflow-wrap:anywhere}
+#moves{max-height:min(48vh,480px);overscroll-behavior:contain}
+#moves button{min-height:44px}
+@media(max-width:799px){
+  main{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}
+  section:first-child{width:100%;max-width:none;margin:0}
+  #board.cg-wrap{width:min(100%,calc(100svh - 245px),620px)}
+  .wrap{gap:5px}
+  #bar{width:24px}
+  section:first-child>button{width:calc(33.333% - 4px);margin:2px 0;padding:8px 5px;font-size:14px}
+  #first,#prev,#next,#last,#play{min-width:0;font-size:16px}
+  #info{height:auto;min-height:0;max-height:8em;margin:8px 0;font-size:14px}
+  #cards{gap:6px}
+  #cards div{padding:8px 4px;font-size:13px}
+  #cards b{font-size:24px}
+  #graph{height:64px}
+  #moves{max-height:42vh}
+  #moves button{padding:10px 7px}
+  input[type=file]{max-width:100%;font-size:14px}
+}
+@media(max-width:380px){
+  #board.cg-wrap{width:min(100%,calc(100svh - 275px))}
+  section:first-child>button{width:calc(50% - 4px)}
+  #bar{width:20px}
+}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button:hover{filter:brightness(.97)}
+button:active{transform:scale(.98)}
 </style>
 <main>
 <section>
@@ -164,11 +202,12 @@ function grade(k){
   const tactic=/attacks two pieces|threatens to win|threatens checkmate|pins the/;
   if(!best&&['Good','Inaccuracy ?!'].includes(label)){
     const playedIdeas=cachedIdeas(fens[k],m.san);
-    const tricky=playedIdeas.some(x=>rating(m.color)>=2000?/attacks two pieces|threatens checkmate/.test(x):tactic.test(x));
+    const minRating=rating(m.color)>=2200?/attacks two pieces|threatens checkmate/:tactic;
+    const threats=playedIdeas.filter(x=>minRating.test(x));
     const recapture=m.captured&&k>0&&moves[k-1].to===m.to;
-    if(tricky&&!recapture&&!sacrifice(k)){
-      const bestIdeas=cachedIdeas(fens[k],san(fens[k],a.best||''));
-      if(!bestIdeas.some(x=>tactic.test(x)))label='Tricky';
+    if(threats.length&&!recapture&&!sacrifice(k)){
+      const bestIdeas=cachedIdeas(fens[k],san(fens[k],a.best||'')).filter(x=>tactic.test(x));
+      if(threats.some(x=>!bestIdeas.includes(x)))label='Tricky';
     }
   }
   if(best&&cachedIdeas(fens[k],m.san).some(x=>tactic.test(x)))label='Great Move';
