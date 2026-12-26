@@ -1,9 +1,8 @@
 <!doctype html>
-<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Game Review with Stockfish</title>
-<meta name="claude:search" content="A chess game analyzer that runs Stockfish in the browser. Paste a PGN to see an evaluation bar and graph, accuracy for each side, best moves and labels such as mistake and blunder.">
+<meta name="description" content="Review chess games with Stockfish, tactical explanations, move classifications, an evaluation graph, and accuracy for both sides.">
 <style>
 :root{--bg:#eef1f4;--fg:#18222d;--card:#fff;--line:#c9d1da;--acc:#1f5fbf}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#141b23;--fg:#e6ebf0;--card:#1e2833;--line:#384656;--acc:#7fb0ff}}
@@ -123,6 +122,7 @@ async function startEngine(){
   }
   throw Error(why.join('; '));
 }
+// Returns score from White's side, in centipawns
 function evaluate(fen,depth){
   const c=new Chess(fen),sign=c.turn()==='w'?1:-1;
   if(c.in_checkmate())return Promise.resolve({cp:-10000*sign,text:'Checkmate'});
@@ -147,16 +147,39 @@ const win=cp=>100/(1+Math.exp(-0.00368208*Math.max(-10000,Math.min(10000,cp))));
 
 function grade(k){
   const m=moves[k],a=res[k],b=res[k+1],s=m.color==='w'?1:-1;
-  const drop=Math.max(0,s*(win(a.cp)-win(b.cp)));
+  const before=win(s*a.cp),after=win(s*b.cp);
+  const drop=Math.max(0,before-after);
   const best=a.best===m.from+m.to+(m.promotion||'');
-  let label=best?'Best':drop<2?'Excellent':drop<5?'Good':drop<10?'Inaccuracy ?!':drop<20?'Mistake ?':'Blunder ??';
+  const motifs=best?ideas(fens[k],m.san):[];
+  let label=drop<2?'Excellent':drop<5?'Good':drop<10?'Inaccuracy ?!':drop<20?'Mistake ?':'Blunder ??';
+  if(best)label='Best';
+  if(!best&&drop>=5&&before>=70&&after>=50)label='Miss';
+  if(best&&motifs.some(x=>/attacks two pieces|checkmate|pins the/.test(x)))label='Great';
+  if(isBookMove(k)&&drop<2)label='Book';
+  if(drop<2&&after>=45&&sacrifice(k))label='Brilliant';
   const acc=best?100:Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*drop)-3.1669));
-  if(drop<2&&win(s*b.cp)>=45&&win(s*a.cp)<(rating(m.color)>=1600?90:95)&&sacrifice(k))label='Brilliant';
   return{label,acc};
 }
 const icon=d=>`<svg viewBox="0 0 24 24" width="68%" height="68%" fill="#fff"><path d="${d}"/></svg>`;
-const BADGE={Brilliant:['!!','#16a39a'],Best:[icon('M12 2l3 6.6 7 .8-5.200 4.900 1.400 7.100L12 17.800l-6.200 3.600 1.400-7.100L2 9.400l7-.8z'),'#6c9a2f'],Excellent:[icon('M2 10h4v11H2zM8 21V10l5-8q3 0 2 4l-1 3h6q3 1 2 4l-2 6q-1 2-3 2z'),'#7fa650'],Good:[icon('M3 12.500l3-3 4 4 8-8 3 3-11 11z'),'#66806a'],'Inaccuracy ?!':['?!','#c4920e'],'Mistake ?':['?','#e07a28'],'Blunder ??':['??','#c9302c']};
+const BADGE={Brilliant:['!!','#16a39a'],Great:['★','#8065b5'],Best:[icon('M12 2l3 6.6 7 .8-5.200 4.900 1.400 7.100L12 17.800l-6.200 3.600 1.400-7.100L2 9.400l7-.8z'),'#6c9a2f'],Excellent:[icon('M2 10h4v11H2zM8 21V10l5-8q3 0 2 4l-1 3h6q3 1 2 4l-2 6q-1 2-3 2z'),'#7fa650'],Good:[icon('M3 12.500l3-3 4 4 8-8 3 3-11 11z'),'#66806a'],Book:['B','#557b98'],'Inaccuracy ?!':['?!','#c4920e'],Miss:['!?','#5576b8'],'Mistake ?':['?','#e07a28'],'Blunder ??':['??','#c9302c']};
 const VAL={p:1,n:3,b:3,r:5,q:9,k:99};
+const BOOK_LINES=[
+  'e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7',
+  'e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d4 exd4',
+  'e4 e5 Nf3 Nc6 d4 exd4 Nxd4',
+  'e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3',
+  'e4 c5 Nf3 Nc6 d4 cxd4 Nxd4',
+  'e4 e6 d4 d5 Nc3 Nf6',
+  'e4 c6 d4 d5 Nc3 dxe4 Nxe4',
+  'd4 d5 c4 e6 Nc3 Nf6 Nf3 Be7',
+  'd4 Nf6 c4 g6 Nc3 Bg7 e4 d6',
+  'c4 e5 Nc3 Nf6 Nf3 Nc6',
+  'Nf3 d5 d4 Nf6 c4 e6'
+].map(line=>line.split(' '));
+function isBookMove(k){
+  return BOOK_LINES.some(line=>k<line.length&&moves.slice(0,k+1).every((m,n)=>m.san===line[n]));
+}
+// What the side to move can win by trading on one square
 function trade(c,sq){
   const caps=c.moves({verbose:true}).filter(m=>m.to===sq&&m.captured).sort((x,y)=>VAL[x.piece]-VAL[y.piece]);
   if(!caps.length)return 0;
@@ -164,17 +187,18 @@ function trade(c,sq){
   const gain=Math.max(0,VAL[caps[0].captured]-trade(c,sq));
   c.undo();return gain;
 }
-const rating=c=>+(($('pgn').value.match(new RegExp(`${c==='w'?'White':'Black'}Elo "(\\d+)`))||[])[1]||0);
 const sacCache=new WeakMap();
 function sacrifice(k){
   const m=moves[k];
   if(!sacCache.has(m)){
     const before=new Chess(fens[k]);
+    // Material the opponent can win after a given move, minus what that move took
     const net=mv=>{
       const c=new Chess(fens[k]);c.move(mv);
       return Math.max(0,...c.moves({verbose:true}).filter(x=>x.captured&&'nbrq'.includes(x.captured)).map(x=>trade(c,x.to)))-(VAL[mv.captured]||0);
     };
     const all=before.moves({verbose:true});
+    // Not a sacrifice if forced, a check escape, a promotion, or if material was lost whatever you played
     sacCache.set(m,all.length>1&&!before.in_check()&&!m.promotion&&net(m)>=2&&all.some(x=>net(x)<2));
   }
   return sacCache.get(m);
@@ -182,11 +206,13 @@ function sacrifice(k){
 const badge=l=>`<span class="badge" style="background:${BADGE[l][1]}">${BADGE[l][0]}</span>`;
 const flipTurn=fen=>{const p=fen.split(' ');p[1]=p[1]==='w'?'b':'w';p[3]='-';return p.join(' ')};
 const list2=x=>x.slice(0,2).join(' and ');
+// What a move actually does on the board, in plain words
 function ideas(fen,mv){
   const before=new Chess(fen),after=new Chess(fen),m=after.move(mv);
   if(!m)return [];
-  const us=m.color,out=[],next=new Chess(flipTurn(after.fen()));
+  const us=m.color,out=[],next=new Chess(flipTurn(after.fen())),enemy=after.turn();
   const at=(c,q)=>NAME[c.get(q).type]+' on '+q;
+  // pieces we could win if it were our turn again
   const wins=c=>new Set(c.moves({verbose:true}).filter(x=>x.captured&&x.captured!=='k').map(x=>x.to).filter(q=>trade(c,q)>0));
   const old=before.in_check()?new Set():wins(before),now=wins(next);
   const fresh=[...now].filter(q=>!old.has(q)).filter(q=>{
@@ -198,10 +224,12 @@ function ideas(fen,mv){
   if(after.in_check())out.push(fresh.length?`checks the king and also attacks the ${list2(fresh.map(q=>at(next,q)))}`:'checks the king');
   else if(fresh.length>1)out.push(`attacks two pieces at once: the ${list2(fresh.map(q=>at(next,q)))}`);
   else if(fresh.length)out.push(`threatens to win the ${at(next,fresh[0])}`);
+  // squares for the threat arrows
   out.arrows=fresh.slice(0,2).map(q=>{
     const caps=next.moves({verbose:true}).filter(x=>x.to===q&&x.captured).sort((x,y)=>(y.from===m.to)-(x.from===m.to)||VAL[x.piece]-VAL[y.piece]);
     return caps[0].from+q;
   });
+  // pins
   const dirs={b:[[1,1],[1,-1],[-1,1],[-1,-1]],r:[[1,0],[-1,0],[0,1],[0,-1]]};dirs.q=[...dirs.b,...dirs.r];
   for(const [dx,dy] of dirs[m.piece]||[]){
     let x=m.to.charCodeAt(0)-97,y=+m.to[1]-1,found=[];
@@ -211,8 +239,9 @@ function ideas(fen,mv){
     }
     if(found.length<2)continue;
     const [p,q]=found.map(s=>after.get(s));
-    if(p.color===m.color&&q.color===m.color&&p.type!=='k'&&q.type==='k')out.push(`pins the ${NAME[p.type]} to the ${NAME[q.type]}`);
+    if(p.color===enemy&&q.color===enemy&&p.type!=='k'&&(q.type==='k'||VAL[q.type]>VAL[p.type]&&VAL[q.type]>VAL[m.piece]))out.push(`pins the ${NAME[p.type]} to the ${NAME[q.type]}`);
   }
+  // defence and escape
   if(!before.in_check()){
     const threatened=wins(new Chess(flipTurn(fen))),still=wins(after);
     if(threatened.has(m.from)&&!still.has(m.to))out.push(`moves the ${NAME[m.piece]} out of danger`);
@@ -235,6 +264,7 @@ function comment(k){
   if(!memo.has(key))memo.set(key,explain(k));
   return memo.get(key);
 }
+// Plays out the engine's line: what is taken, and the material result for one side
 function playLine(fen,pv,side){
   const c=new Chess(fen),sans=[],lost=[];let net=0;
   for(const u of (pv||[]).slice(0,6)){
@@ -251,22 +281,32 @@ function playLine(fen,pv,side){
 function explain(k){
   const m=moves[k],a=res[k],b=res[k+1],l=grade(k).label,s=m.color==='w'?1:-1;
   if(m.san.includes('#'))return 'Checkmate. The king cannot escape.';
-  const idea=ideas(fens[k],m.san)[0];
-  const best=a.best?san(fens[k],a.best):'',bestIdea=best?ideas(fens[k],best)[0]:'';
-  const better=best?` Better was ${best}${bestIdea?', which '+bestIdea:''}.`:'';
-  if(/Inaccuracy|Mistake|Blunder/.test(l)){
+  const played=ideas(fens[k],m.san),best=a.best?san(fens[k],a.best):'';
+  const bestIdeas=best?ideas(fens[k],best):[];
+  const detail=played.length?`It ${played.join('; ')}.`:`It develops the ${NAME[m.piece]} to ${m.to}.`;
+  const bestDetail=bestIdeas.length?` It would ${bestIdeas.join('; ')}.`:'';
+  const {drop}=grade(k);
+  const moverEval=s*b.cp;
+  const position=moverEval>=300?'a winning advantage':moverEval>=100?'a clear edge':moverEval>=35?'a small edge':moverEval<=-300?'a difficult position':moverEval<=-100?'a slight disadvantage':'an approximately level position';
+  if(/Inaccuracy|Miss|Mistake|Blunder/.test(l)){
     const me=m.color==='w'?'White':'Black',them=m.color==='w'?'Black':'White';
     const reply=b.best?san(fens[k+1],b.best):'',why=reply?ideas(fens[k+1],reply)[0]:'';
     if(s*b.cp===-10000&&s*a.cp!==-10000)return `Bad because ${them} can now force checkmate, starting with ${reply}.${best?` ${best} avoided it.`:''}`;
     if(s*a.cp===10000&&s*b.cp!==10000)return `Bad because ${me} had a forced checkmate and missed it. ${best} starts it.`;
     const bad=playLine(fens[k+1],b.pv,m.color);
-    if(bad.net+(VAL[m.captured]||0)<0&&bad.lost.length)return `Bad because ${me} loses the ${bad.lost[0]}. ${them} starts with ${reply}: ${bad.text}. Better was ${best}.`;
+    if(bad.net+(VAL[m.captured]||0)<0&&bad.lost.length)return `${me} gives up the ${bad.lost[0]}. ${them} can start with ${reply}: ${bad.text}. Best was ${best}.${bestDetail}`;
+    if(l==='Miss')return `${me} misses a chance to turn a strong position into a win. The move gives up about ${drop.toFixed(1)} percentage points of winning chances. Best was ${best}.${bestDetail}`;
     const good=playLine(fens[k],a.pv,m.color);
-    if(good.net>0&&good.lost.length===0||good.net>=2)return `Bad because ${me} misses free material. ${best} wins it: ${good.text}.`;
-    return `Bad because ${them} can play ${reply}${why?', which '+why:' and get the better position'}. Better was ${best}.`;
+    if(good.net>0&&good.lost.length===0||good.net>=2)return `${me} misses free material. ${best} wins it with ${good.text}.${bestDetail}`;
+    return `${me}'s move gives up about ${drop.toFixed(1)} percentage points of winning chances, leaving ${them} with ${position}. Best was ${best}.${bestDetail}${reply?` The engine expects ${reply}${why?`, which ${why}`:''}.`:''}`;
   }
-  const main=idea?`This ${idea}.`:`A quiet ${NAME[m.piece]} move.`;
-  return (l==='Brilliant'?'Brilliant sacrifice! ':'')+main;
+  if(l==='Brilliant')return `Brilliant sacrifice: the move gives material for a strong continuation. ${detail}${bestDetail}`;
+  if(l==='Great')return `Great find. This best move creates a concrete tactic. ${detail}${bestDetail}`;
+  if(l==='Book')return `Book move: this follows a recognized opening line. ${detail}`;
+  if(l==='Best')return `Best move; it keeps ${position}. ${detail}`;
+  if(l==='Excellent')return `Near-best, keeping ${position}. ${detail}`;
+  if(l==='Good')return `A sound move that keeps ${position}. ${detail}`;
+  return `${detail} The position remains ${position}.`;
 }
 function san(fen,u){
   const m=new Chess(fen).move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});
@@ -281,7 +321,7 @@ function arrow(u,color){
 function draw(){
   const c=new Chess(fens[i]),m=moves[i-1],r=res[i],p=res[i-1];
   const g=m&&r&&p?grade(i-1):null;
-  const bm=g&&/Inaccuracy|Mistake|Blunder/.test(g.label)?p.best:'';
+  const bm=g&&/Inaccuracy|Miss|Mistake|Blunder/.test(g.label)?p.best:'';
   let h='';
   for(let n=0;n<64;n++){
     const x=flip?63-n:n,f=x%8,rank=8-Math.floor(x/8),sq='abcdefgh'[f]+rank,pc=c.get(sq);
@@ -374,7 +414,7 @@ $('miss').onclick=()=>{
   stop();
   for(let n=1;n<=moves.length;n++){
     const k=(i+n-1)%moves.length;
-    if(res[k+1]&&/Inaccuracy|Mistake|Blunder/.test(grade(k).label)){i=k+1;return draw()}
+    if(res[k+1]&&/Inaccuracy|Miss|Mistake|Blunder/.test(grade(k).label)){i=k+1;return draw()}
   }
   $('info').textContent=res.length?'No inaccuracies, mistakes or blunders found.':'Analyze a game first.';
 };
@@ -454,10 +494,10 @@ draw=function(){
   noThreat();
   const k=i-1;
   if(k<0||!res[k]||!res[i])return;
-  const text=comment(k),says=/threatens to win|attacks two pieces|also attacks/;
+  const text=comment(k),says=/threatens to win|attacks two pieces|also attacks|pin/;
   if(!says.test(text))return;
   let red=[],html='';
-  if(text.startsWith('Bad because')){
+  if(/^(?:Bad because|White |Black )/.test(text)){
     const best=res[i].best;
     if(!best)return;
     html+=arrow(best,'#f08c1a');
@@ -495,4 +535,3 @@ addEventListener('keydown',e=>{
 });
 draw();
 </script>
-</html>
